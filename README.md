@@ -23,9 +23,9 @@ recommended to use with [Industrial AOV Connector](https://github.com/RolandVyen
 
 Separate the light groups into four channels: diffuse, specular, transmission, and volume (e.g., diffuse_env, specular_env...) with one click, to achieve industry-standard controllability during the compositing stage. Also can automatically give light groups to world and emissive objects.
 
-**有配套的nuke自动shuffle脚本！**
+**配套 Nuke 自动重组脚本：[Auto Light Shuffle](https://github.com/RolandVyens/auto-light-shuffle)**
 
-**Comes with a nuke auto-shuffle-combine script!**
+**Companion Nuke auto-shuffle-combine script: [Auto Light Shuffle](https://github.com/RolandVyens/auto-light-shuffle)**
 
 join our [discord](https://discord.gg/wGzAAQSMce)
 
@@ -87,26 +87,20 @@ join our [discord](https://discord.gg/wGzAAQSMce)
 
 ### Nuke auto shuffle script installation
 
-[**Download**](https://github.com/RolandVyens/Industrial-Light-AOV-Splitter/releases/download/release0.5.0/nuke_blender_autoaov.py)
+The companion Nuke script is now maintained separately as **[Auto Light Shuffle](https://github.com/RolandVyens/auto-light-shuffle)**.
 
-<img width="1920" alt="屏幕截图 2025-02-24 140802" src="https://github.com/user-attachments/assets/1e684633-bf7c-4e89-ae0e-237df29db643" />
+- **Latest script and installation instructions:** [Auto Light Shuffle README](https://github.com/RolandVyens/auto-light-shuffle#installation)
+- **Official guide:** [Auto Light Shuffle](https://cgweave.com/en/auto-light-shuffle/)
 
-1. copy the `nuke_blender_autoaov.py` to your .nuke directory
-2. in your `menu.py` (create one if there's no such file in .nuke), paste the following code:
-   ```
-   import nuke_blender_autoaov
-   utilitiesMenu = nuke.menu('Nuke').addMenu('Industrial')
-   utilitiesMenu.addCommand('nuke_blender_autoaov','nuke_blender_autoaov.shuffle_and_combine_light_groups()')
-   ```
+The current version uses both `nuke_blender_autoaov.py` and `settings_default.py`. Follow the new repository's README for installation, usage, and configuration instead of the legacy single-file download from this repository.
 
 ---
 
 ### Nuke自动shuffle脚本安装
 
-1. 将 `nuke_blender_autoaov.py` 复制到你的 .nuke 目录中
-2. 在你的 `menu.py` 文件中（如果 .nuke 中没有此文件，请创建一个），粘贴以下代码：
-   ```
-   import nuke_blender_autoaov
-   utilitiesMenu = nuke.menu('Nuke').addMenu('Industrial')
-   utilitiesMenu.addCommand('nuke_blender_autoaov','nuke_blender_autoaov.shuffle_and_combine_light_groups()')
-   ```
+配套 Nuke 脚本现已作为 **[Auto Light Shuffle](https://github.com/RolandVyens/auto-light-shuffle)** 独立维护。
+
+- **最新版脚本与安装说明：** [Auto Light Shuffle README](https://github.com/RolandVyens/auto-light-shuffle#installation)
+- **官网指南：** [Auto Light Shuffle](https://cgweave.com/zh/auto-light-shuffle/)
+
+当前版本需要同时安装 `nuke_blender_autoaov.py` 和 `settings_default.py`。请按新版仓库 README 中的说明安装、使用和配置，不再使用本仓库旧版的单文件下载与安装步骤。
