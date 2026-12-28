@@ -5,7 +5,7 @@
 ### Materialized light group auto builder for blender
 ======================
 
-<img width="253" height="233" alt="屏幕截图 2025-11-30 220557" src="https://github.com/user-attachments/assets/7900602f-d222-400d-87c9-00e2506aea4a" />
+<img width="432" height="397" alt="Industrial Light AOV Splitter panel with Current Layer and All View Layers controls" src="misc/light-aov-splitter-panel.png" />
 
 **插件面板位置：属性面板→视图层**
 
