@@ -14,8 +14,7 @@ import bpy
 from bpy.types import Operator, AddonPreferences
 from bpy.props import BoolProperty
 from .auto_lightgroup import (
-    auto_lightgroup,
-    auto_lightaov,
+    make_light_aovs,
     auto_assign_world,
     assign_missing_object,
     auto_clean_lightaov,
@@ -43,22 +42,6 @@ class LAS_AddonPrefs(AddonPreferences):
         layout.prop(self, "UI_Show_In_Comp")
 
 
-bpy.types.Scene.LAS_fixMissingLight = bpy.props.BoolProperty(  # 是否使用修复模式
-    name="Large Scale Mode",
-    description="When turned on, fix missing light due to extreme large scene scale",
-    default=False,
-)
-
-
-bpy.types.Scene.LAS_sceneMode = bpy.props.BoolProperty(  # 是否使用修复模式
-    name="Whole Scene Mode",
-    description="When turned on, the light aov creation will be scene-wise instead of per-viewlayer, only works on Blender 4.4 and higher",
-    default=False,
-)
-
-
-
-
 class LAS_LightGroupItem(bpy.types.PropertyGroup):
     name: bpy.props.StringProperty(name="Light Group Name")  # type: ignore
 
@@ -73,95 +56,95 @@ class LAS_TestItem(bpy.types.PropertyGroup):
 """操作符"""
 
 
-class LAS_OT_InitAOVSimple(bpy.types.Operator):
+class LAS_LayerScope:
+    all_view_layers: BoolProperty(
+        name="All View Layers",
+        description="Process every View Layer in the current scene, including disabled layers",
+        default=False,
+        options={"SKIP_SAVE"},
+    )
+
+    def target_layers(self, context):
+        if self.all_view_layers:
+            return list(context.scene.view_layers)
+        return [context.view_layer]
+
+    @classmethod
+    def description(cls, context, properties):
+        scope = "All View Layers (including disabled layers)" if properties.all_view_layers else "Current Layer"
+        return f"{scope}\n{cls.bl_description}"
+
+    def make_aovs(self, context, advanced):
+        layers = self.target_layers(context)
+        count, skipped = make_light_aovs(context.scene, layers, advanced=advanced)
+        message = f"{count} light(s) across {len(layers)} View Layer(s)"
+        if skipped:
+            self.report({"WARNING"}, f"{message} • Skipped {skipped} read-only light(s)")
+        else:
+            self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+
+class LAS_OT_InitAOVSimple(LAS_LayerScope, Operator):
     bl_idname = "object.initlightsimple"
     bl_label = "Make Simple Light AOVs"
-    bl_description = 'This will look for all enabled collections which name starts with "lgt_" and create simple light aovs for all lights in it'
+    bl_description = 'Assign light groups to lights in included "lgt_" collections'
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        auto_lightgroup()
-        self.report(
-            {"INFO"}, bpy.app.translations.pgettext("Created For Current Viewlayer")
-        )
-
-        return {"FINISHED"}
+        return self.make_aovs(context, advanced=False)
 
 
-class LAS_OT_InitAOV(bpy.types.Operator):
+class LAS_OT_InitAOV(LAS_LayerScope, Operator):
     bl_idname = "object.initlightaov"
     bl_label = "Make Advanced Light AOVs"
-    bl_description = 'This will look for all enabled collections which name starts with "lgt_" and create splitted light aovs for all lights in it'
+    bl_description = 'Split lights in included "lgt_" collections and create per-channel light groups'
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        auto_lightgroup()
-        auto_lightaov()
-        self.report(
-            {"INFO"}, bpy.app.translations.pgettext("Created For Current Viewlayer")
-        )
-
-        return {"FINISHED"}
+        return self.make_aovs(context, advanced=True)
 
 
-
-
-
-class LAS_OT_AssignMissing(bpy.types.Operator):
+class LAS_OT_AssignMissing(LAS_LayerScope, Operator):
     bl_idname = "object.assignmissing"
     bl_label = "Auto Assign Emission Objects"
-    bl_description = 'Find all emissive objects in the scene as well as the world, assign light groups to them.'
+    bl_description = "Assign missing World and emissive object groups"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        world_stat = auto_assign_world()
-        emissive_stat = assign_missing_object()
-        infox = "Assigned light groups to "
-        info1 = ""
-        info2 = ""
-        if world_stat != 0:
-            info1 = f"{world_stat} world, "
-        if emissive_stat != 0:
-            info2 = f"{emissive_stat} object"
-        infof = infox + info1 + info2
-        self.report({"INFO"}, infof)
-
-        self.report({"INFO"}, infof)
-
+        layers = self.target_layers(context)
+        world = auto_assign_world(context.scene, layers)
+        objects = assign_missing_object(layers)
+        self.report({"INFO"}, f"Assigned {world} world(s), {objects} object(s) • {len(layers)} View Layer(s)")
         return {"FINISHED"}
 
 
-class LAS_OT_CleanAOV(bpy.types.Operator):
+class LAS_OT_CleanAOV(LAS_LayerScope, Operator):
     bl_idname = "object.cleanlightaov"
     bl_label = "Restore / Clean AOVs"
-    bl_description = 'Removes all split lights and restores master lights to renderable state.'
+    bl_description = "Remove generated groups and restore lights no longer split in other layers"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        auto_clean_lightaov()
-        self.report(
-            {"INFO"}, bpy.app.translations.pgettext("Restored Original Lights")
-        )
-
+        layers = self.target_layers(context)
+        auto_clean_lightaov(context.scene, layers)
+        self.report({"INFO"}, f"Cleaned {len(layers)} View Layer(s)")
         return {"FINISHED"}
 
 
-class LAS_OT_TestToggle(bpy.types.Operator):
+class LAS_OT_TestToggle(LAS_LayerScope, Operator):
     bl_idname = "object.testtoggle"
     bl_label = "Test Split Lights"
-    bl_description = 'Toggle "test" mode: hide master lights and show split children, then restore'
+    bl_description = "Preview split lights or restore previous visibility in the selected layers"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        ok = toggle_test_mode()
-        if not ok:
-            self.report({"WARNING"}, "Test toggle unavailable: ensure addon is enabled or reload the addon (registration missing).")
-        else:
-            # convey simple status
-            if context.view_layer.LAS_test_active:
-                self.report({"INFO"}, "Entered Test Mode")
-            else:
-                self.report({"INFO"}, "Restored from Test Mode")
+        layers = self.target_layers(context)
+        if not toggle_test_mode(context.scene, layers):
+            self.report({"WARNING"}, "No split lights to preview")
+            return {"CANCELLED"}
+        status = "Testing" if any(layer.LAS_test_active for layer in layers) else "Restored"
+        self.report({"INFO"}, f"{status} • {len(layers)} View Layer(s)")
         return {"FINISHED"}
 
 
@@ -169,24 +152,37 @@ class LAS_OT_TestToggle(bpy.types.Operator):
 
 
 class LAS_PT_oPanel_Base:
+    @staticmethod
+    def show_in_sidebar(context):
+        addon = context.preferences.addons.get(__package__)
+        return bool(addon and addon.preferences.UI_Show_In_Comp)
 
     def draw(self, context):
         layout = self.layout
-        col = layout.column()
-        col.scale_y = 3
-        col.operator(LAS_OT_InitAOVSimple.bl_idname, icon="LIGHT")
-        col.operator(LAS_OT_InitAOV.bl_idname, icon="OUTLINER_OB_LIGHT")
-        col.operator(LAS_OT_CleanAOV.bl_idname, icon="TRASH")
-        layout.prop(context.scene, "LAS_fixMissingLight")
-        layout.label(text="Tools:")
-        layout.operator(LAS_OT_AssignMissing.bl_idname, icon="APPEND_BLEND")
-                # Toggle test mode / restore
-        _active = getattr(context.view_layer, "LAS_test_active", False)
-        if _active:
-            layout.operator(LAS_OT_TestToggle.bl_idname, icon="HIDE_OFF", text="Restore Test")
-        else:
-            layout.operator(LAS_OT_TestToggle.bl_idname, icon="HIDE_ON", text="Test New Lights")
+        layers = context.scene.view_layers
+        grid = layout.split(factor=0.5)
+        for all_layers in (False, True):
+            col = grid.column(align=True)
+            col.label(text="All View Layers" if all_layers else "Current Layer",
+                      icon="RENDERLAYERS" if all_layers else "RESTRICT_SELECT_OFF")
 
+            def button(operator, text, icon):
+                col.operator(operator.bl_idname, text=text, icon=icon).all_view_layers = all_layers
+
+            col.scale_y = 1.6
+            button(LAS_OT_InitAOVSimple, "Simple AOVs", "LIGHT")
+            button(LAS_OT_InitAOV, "Advanced AOVs", "OUTLINER_OB_LIGHT")
+            col.separator()
+            button(LAS_OT_AssignMissing, "Assign Emission", "APPEND_BLEND")
+            active = any(v.LAS_test_active for v in layers) if all_layers else context.view_layer.LAS_test_active
+            if active:
+                button(LAS_OT_TestToggle, "Restore Test", "HIDE_OFF")
+            else:
+                button(LAS_OT_TestToggle, "Test Lights", "HIDE_ON")
+            col.separator()
+            button(LAS_OT_CleanAOV, "Restore / Clean", "TRASH")
+
+        layout.prop(context.scene, "LAS_fixMissingLight")
 
 
 class LAS_PT_oPanel(bpy.types.Panel, LAS_PT_oPanel_Base):
@@ -206,12 +202,9 @@ class LAS_PT_oPanel_COMP(bpy.types.Panel, LAS_PT_oPanel_Base):
 
     @classmethod
     def poll(cls, context):
-        preferences = bpy.context.preferences
-        addon_prefs = preferences.addons[__package__].preferences
-        # Ensure the panel only shows when in the compositor editor
         return (
             context.space_data.tree_type == "CompositorNodeTree"
-            and addon_prefs.UI_Show_In_Comp is True
+            and cls.show_in_sidebar(context)
         )
 
 
@@ -224,12 +217,7 @@ class LAS_PT_oPanel_N(bpy.types.Panel, LAS_PT_oPanel_Base):
 
     @classmethod
     def poll(cls, context):
-        preferences = bpy.context.preferences
-        addon_prefs = preferences.addons[__package__].preferences
-        # Ensure the panel only shows when in the compositor editor
-        return (
-            context.space_data.type == "VIEW_3D" and addon_prefs.UI_Show_In_Comp is True
-        )
+        return context.space_data.type == "VIEW_3D" and cls.show_in_sidebar(context)
 
 
 """以下为注册函数"""
@@ -245,38 +233,31 @@ reg_clss = [
     LAS_PT_oPanel,
     LAS_PT_oPanel_COMP,
     LAS_PT_oPanel_N,
-
 ]
 
 
 def register():
     for i in reg_clss:
         bpy.utils.register_class(i)
-    
+
+    bpy.types.Scene.LAS_fixMissingLight = BoolProperty(
+        name="Large Scale Mode",
+        description="Offset split lights slightly for extremely large scenes",
+        default=False,
+    )
     bpy.types.ViewLayer.las_created_lightgroups = bpy.props.CollectionProperty(type=LAS_LightGroupItem)
     # Test backup list and active flag for the Test AOV feature
     bpy.types.ViewLayer.las_test_backup = bpy.props.CollectionProperty(type=LAS_TestItem)
     bpy.types.ViewLayer.LAS_test_active = bpy.props.BoolProperty(default=False)
-    # bpy.app.translations.register(__package__, language_dict)
-
 
 
 def unregister():
-    for i in reg_clss:
-        bpy.utils.unregister_class(i)
-        
+    del bpy.types.Scene.LAS_fixMissingLight
     del bpy.types.ViewLayer.las_created_lightgroups
-    # remove our added test properties
-    try:
-        del bpy.types.ViewLayer.las_test_backup
-    except Exception:
-        pass
-    try:
-        del bpy.types.ViewLayer.LAS_test_active
-    except Exception:
-        pass
-    # bpy.app.translations.unregister(__package__)
-
+    del bpy.types.ViewLayer.las_test_backup
+    del bpy.types.ViewLayer.LAS_test_active
+    for cls in reversed(reg_clss):
+        bpy.utils.unregister_class(cls)
 
 
 if __name__ == "__main__":

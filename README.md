@@ -54,30 +54,21 @@ join our [discord](https://discord.gg/wGzAAQSMce)
 
 ### HOW TO USE:
 
-1. **Blender light group aovs are stored at viewlayer level, so this plugin runs per viewlayer by now. In 4.4 there will be a new method to create all light groups in a scene**
-![屏幕截图 2025-01-31 235127](https://github.com/user-attachments/assets/195364a8-76fe-4985-9933-1f84b849efd5)
-
-3. **Put your lights in collections whose name starts with "lgt_".**
-4. **Naming your light properly with letters and numbers only. Do not use any "_"**
-5. **Press one of the function button to generate current viewlayer's light group. Note that only enabled collection will count. Now you can assign traditional light group as well.**
-7. **If you want to reuse light group between multiple lights, just duplicate the lights and keep their auto-generated ".001" number suffix, they'll be ignored and revert back to the desired name.**
-6. **To test the generated light groups, you may need to use the test button in viewport shading mode, if nothing goes wrong, you won't see any change in lighting. Remember to restore the operation.**
-7. **If the scene size is too large, step 6 may cause light loss, you need to revert and check `Large Scale Mode` to fix.**
-8. **To quickly assign emission objects and world environment light group, there is a button to do so.**
+1. Put lights in collections whose names start with `lgt_`. Use letters and numbers for light names. Lights with suffixes such as `.001` share the same base group.
+2. Open **Properties → View Layer → Industrial Light AOV Splitter**. Choose **Current Layer** or **All View Layers**. The latter includes layers disabled for rendering and respects each layer's collection exclusions.
+3. Click **Advanced AOVs** to split lights by channel, or **Simple AOVs** for one group per base name. Shared lights are split once. If lights disappear in a large scene, enable **Large Scale Mode** and run **Advanced AOVs** again.
+4. **Assign Emission** handles the world and emissive objects. Use **Test Lights** to preview the splits and **Restore Test** to restore viewport visibility.
+5. **Restore / Clean** removes generated groups in the chosen layers. A split light stays in the scene while another layer uses it.
 
 ---
 
-### 使用方法：
+### 使用方法
 
-1. **Blender灯光组AOV存储在视图层级别，因此目前此插件按视图层运行。在4.4版本中，将有一种新方法来创建场景中的所有灯光组。**
-![屏幕截图 2025-01-31 235127](https://github.com/user-attachments/assets/195364a8-76fe-4985-9933-1f84b849efd5)
-3. **将你的灯光放入名称以“lgt_”开头的集合中。**
-4. **正确命名你的灯光，仅使用字母和数字。不要使用任何下划线（“_”）。**
-5. **点击其中一个功能按钮为当前视图层生成灯光组。注意只有启用的集合才会被处理。现在你也可以一键生成传统灯光组。**
-7. **如果你想在多个灯光之间重用灯光组，只需复制灯光并保留其自动生成的“.001”编号后缀。它们将被忽略并恢复为所需的名称。**
-6. **为了测试生成的灯光组，你需要在视窗渲染模式下点击测试按钮，如果没问题的话，灯光效果不会发生任何改变。记得撤回操作。**
-7. **如果场景尺寸过大，进行第6步可能会发生丢灯现象，需要撤回并勾选`Large Scale Mode` 修复。**
-8. **现在有专门的按钮用于一键赋予所有发光物体和世界环境灯光组。**
+1. 将灯光放在名称以 `lgt_` 开头的集合中。灯名建议只用字母和数字。带 `.001` 等后缀的同名灯会共用灯光组。
+2. 打开 **属性 → 视图层 → Industrial Light AOV Splitter**。左列 **Current Layer** 只处理当前层，右列 **All View Layers** 处理当前场景的全部视图层，包括未启用渲染的层，并遵循各层的集合排除设置。
+3. 点击右列 **Advanced AOVs** 即可一键为所有层拆分灯光通道，共用灯只拆一次。只需普通灯光组时点击 **Simple AOVs**。大场景出现丢灯时，勾选 **Large Scale Mode** 后重新执行 **Advanced AOVs**。
+4. **Assign Emission** 为世界环境和发光物体分配灯光组。用 **Test Lights** 预览拆分效果，再用 **Restore Test** 恢复视口可见性。
+5. **Restore / Clean** 清理所选范围内生成的灯光组。其他层仍在使用的拆分灯会保留。
 
 ---
 

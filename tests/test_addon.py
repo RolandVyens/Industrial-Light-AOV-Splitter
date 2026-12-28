@@ -245,3 +245,77 @@ class AddonTestCase(unittest.TestCase):
         self.assertEqual({"FINISHED"}, first)
         self.assertEqual({"FINISHED"}, second)
         self.assertFalse(bpy.context.view_layer.LAS_test_active)
+
+    def test_all_layers_respects_nested_exclusions_and_preserves_active_layer(self):
+        scene = bpy.context.scene
+        current = bpy.context.view_layer
+        parent, shared = self.create_light_collection()
+        nested = bpy.data.collections.new("Detail")
+        parent.children.link(nested)
+        detail = shared.copy()
+        detail.name = "detail"
+        nested.objects.link(detail)
+        other = scene.view_layers.new("Other")
+        other.use = False
+        current.layer_collection.children[parent.name].children[nested.name].exclude = True
+
+        bpy.ops.object.initlightsimple()
+        self.assertEqual(lightgroup_names(), {"key"})
+        self.assertFalse(other.lightgroups)
+        bpy.ops.object.initlightsimple(all_view_layers=True)
+        self.assertEqual(set(other.lightgroups.keys()), {"key", "detail"})
+        self.assertFalse(shared.children)
+
+        for _ in range(2):
+            bpy.ops.object.initlightaov(all_view_layers=True)
+            self.assertEqual(bpy.context.view_layer, current)
+            self.assertFalse(other.use)
+            self.assertEqual(len(shared.children), 4)
+            self.assertEqual(len(detail.children), 4)
+            self.assertNotIn("diffuse_detail", lightgroup_names())
+            self.assertIn("diffuse_detail", other.lightgroups)
+            for child in detail.children:
+                self.assertNotIn(child.name, current.objects)
+            for child in shared.children:
+                for layer in (current, other):
+                    self.assertIn(child.lightgroup, layer.lightgroups)
+                    self.assertTrue(child.hide_get(view_layer=layer))
+
+    def test_all_layers_test_and_clean_preserve_shared_lights_and_manual_groups(self):
+        _, master = self.create_light_collection()
+        current = bpy.context.view_layer
+        other = bpy.context.scene.view_layers.new("Other")
+        other.lightgroups.add(name="manual")
+        master.hide_set(True, view_layer=other)
+        bpy.ops.object.initlightaov(all_view_layers=True)
+        bpy.ops.object.testtoggle(all_view_layers=True)
+        for layer in (current, other):
+            self.assertTrue(master.hide_get(view_layer=layer))
+            self.assertFalse(master.children[0].hide_get(view_layer=layer))
+        bpy.ops.object.testtoggle(all_view_layers=True)
+        self.assertFalse(master.hide_get(view_layer=current))
+        self.assertTrue(master.hide_get(view_layer=other))
+
+        bpy.ops.object.cleanlightaov()
+        self.assertFalse(current.lightgroups)
+        self.assertEqual(len(master.children), 4)
+        self.assertIn("diffuse_key", other.lightgroups)
+        bpy.ops.object.cleanlightaov(all_view_layers=True)
+        self.assertFalse(master.children)
+        self.assertFalse(master.hide_render)
+        self.assertEqual(set(other.lightgroups.keys()), {"manual"})
+
+    def test_all_layers_emission_uses_each_layers_membership(self):
+        scene = bpy.context.scene
+        emitter, _, _ = self.create_emissive_object()
+        collection = bpy.data.collections.new("Emitters")
+        scene.collection.children.link(collection)
+        collection.objects.link(emitter)
+        scene.collection.objects.unlink(emitter)
+        other = scene.view_layers.new("Other")
+        other.layer_collection.children[collection.name].exclude = True
+
+        bpy.ops.object.assignmissing(all_view_layers=True)
+        self.assertEqual(emitter.lightgroup, "emissive_default")
+        self.assertEqual(lightgroup_names(), {"env", "emissive_default"})
+        self.assertEqual(set(other.lightgroups.keys()), {"env"})

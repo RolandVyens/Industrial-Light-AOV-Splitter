@@ -1,8 +1,13 @@
 import bpy
-from mathutils import Vector, Matrix
+from mathutils import Matrix
 
 
-# Global dictionary removed - using bpy.context.view_layer.las_created_lightgroups instead
+LOBES = {
+    "diffuse": "visible_diffuse",
+    "specular": "visible_glossy",
+    "transmission": "visible_transmission",
+    "volume": "visible_volume_scatter",
+}
 
 
 def _principled_has_emission(node):
@@ -26,6 +31,7 @@ def _principled_has_emission(node):
     except (IndexError, AttributeError, TypeError):
         return False
 
+
 def setup_driver(source_obj, target_obj, data_path):
     """
     Sets up a driver on target_obj.data_path to copy source_obj.data_path.
@@ -48,25 +54,25 @@ def setup_driver(source_obj, target_obj, data_path):
     # Normalize to list for iteration
     if not is_array:
         fcurves = [fcurves]
-        
+
     for fcurve in fcurves:
         driver = fcurve.driver
         driver.type = 'AVERAGE'
-        
+
         # Remove existing variables to start fresh
         for var in driver.variables:
             driver.variables.remove(var)
-            
+
         # Create new variable
         var = driver.variables.new()
         var.name = "var"
         var.type = 'SINGLE_PROP'
-        
+
         # Target the source object
         target = var.targets[0]
         target.id_type = 'OBJECT'
         target.id = source_obj
-        
+
         # Construct data path
         # Only append index if it was originally returned as a list (meaning it's an array property)
         if is_array and fcurve.array_index >= 0:
@@ -78,7 +84,7 @@ def setup_driver(source_obj, target_obj, data_path):
 LIGHT_PROPERTIES = {
     'POINT': [
         'color', 'energy', 'specular_factor', 'diffuse_factor', 'transmission_factor', 'volume_factor',
-        'use_shadow', 'shadow_soft_size', 'shadow_buffer_clip_start', 
+        'use_shadow', 'shadow_soft_size', 'shadow_buffer_clip_start',
         'use_custom_distance', 'cutoff_distance', 'use_soft_falloff',
         'temperature', 'use_temperature', 'cycles.is_caustics_light', 'exposure'
     ],
@@ -99,140 +105,120 @@ LIGHT_PROPERTIES = {
     'SUN': [
         'color', 'energy', 'specular_factor', 'diffuse_factor', 'transmission_factor', 'volume_factor',
         'use_shadow', 'shadow_soft_size', 'shadow_buffer_clip_start',
-        'angle', 
+        'angle',
         'shadow_cascade_max_distance', 'shadow_cascade_count', 'shadow_cascade_exponent', 'shadow_cascade_fade',
         'temperature', 'use_temperature', 'cycles.is_caustics_light', 'exposure'
     ]
 }
 
-def create_split_lights(master_obj, collection):
-    """
-    Creates split lights for enabled channels on the master light.
-    Only creates child lights for channels that are visible on the master.
-    Parents them to master, sets up drivers, and assigns light groups.
-    """
-    # Map lobe names to master light visibility properties
-    lobe_visibility_map = {
-        "diffuse": "visible_diffuse",
-        "specular": "visible_glossy",
-        "transmission": "visible_transmission",
-        "volume": "visible_volume_scatter",
-    }
-    
-    # Filter lobes based on master light's channel visibility
-    lobes = []
-    for lobe, vis_prop in lobe_visibility_map.items():
-        if getattr(master_obj, vis_prop, False):
-            lobes.append(lobe)
-    
-    # If no channels are enabled, skip this light entirely
+
+def _layer_lights(layer):
+    """Visit direct members only, so an excluded subtree stays excluded."""
+    lights = {}
+
+    def visit(node, inside=False):
+        if node.exclude:
+            return
+        collection = node.collection
+        inside = inside or collection.name.startswith("lgt_")
+        if inside:
+            for obj in collection.objects:
+                if obj.type == 'LIGHT' and not (obj.parent and obj.parent.type == 'LIGHT'):
+                    lights.setdefault(obj, set()).add(collection)
+        for child in node.children:
+            visit(child, inside)
+
+    visit(layer.layer_collection)
+    return lights
+
+
+def _split_children(scene):
+    """Index once per operation. Support splits made before the lobe tag existed."""
+    result = {}
+    for child in scene.objects:
+        master = child.parent
+        if child.type != 'LIGHT' or not master or master.type != 'LIGHT':
+            continue
+        lobe = child.get("_las_lobe")
+        if not lobe:
+            lobe = child.name.rpartition("_")[2]
+            if child.name != f"{master.name}_{lobe}" or not child.lightgroup.startswith(f"{lobe}_"):
+                continue
+        if lobe in LOBES:
+            result.setdefault(master, {})[lobe] = child
+    return result
+
+
+def _ensure_group(layer, name):
+    # Never claim an existing user group or prune unrelated groups.
+    if name not in layer.lightgroups:
+        group = layer.lightgroups.add(name=name)
+        if group.name not in layer.las_created_lightgroups:
+            layer.las_created_lightgroups.add().name = group.name
+
+
+def _create_split_lights(master_obj, collections, existing, large_scale):
+    """Object data and drivers are shared by all View Layers."""
+    lobes = [key for key, attr in LOBES.items() if getattr(master_obj, attr)]
     if not lobes:
-        return
-    
-    # Ensure master light is hidden from render (so it doesn't double contribute)
-    # But we want to keep it visible in viewport for editing.
-    master_obj.hide_render = True
-    
-    # We need a base name for the light groups
-    base_name = master_obj.name
-    if "." in base_name:
-        base_name = base_name.split(".")[0]
-        
-    for lobe in lobes:
+        return []
+
+    original_hidden = master_obj.get("_las_original_hide_render", False if existing else master_obj.hide_render)
+    children = []
+    for index, lobe in enumerate(lobes):
         suffix = f"_{lobe}"
-        # Check if child already exists
-        child_name = f"{master_obj.name}{suffix}"
-        
-        # Try to find existing object
-        child_obj = bpy.data.objects.get(child_name)
-        
+        child_obj = existing.get(lobe)
         if child_obj is None:
             # Create new light by copying master (preserves Light Linking, etc.)
             child_obj = master_obj.copy()
             child_obj.data = master_obj.data.copy()
-            child_obj.name = child_name
+            child_obj.name = f"{master_obj.name}{suffix}"
             child_obj.data.name = f"{master_obj.data.name}{suffix}"
-            
+
             # Clear animation data (drivers) from copy
             if child_obj.animation_data:
                 child_obj.animation_data_clear()
             if child_obj.data.animation_data:
                 child_obj.data.animation_data_clear()
-                
-            # Link to the same collection
-            collection.objects.link(child_obj)
-        else:
-            # Ensure data is unique/copied if it was shared? 
-            # Actually we want it to be a copy so we can modify visibility without affecting others
-            if child_obj.data == master_obj.data:
-                 child_obj.data = master_obj.data.copy()
-        
-        # Parent to master
+
+        elif child_obj.data == master_obj.data:
+            child_obj.data = master_obj.data.copy()
+
+        legacy = lobe in existing and "_las_lobe" not in child_obj
+        child_obj["_las_lobe"] = lobe
+        # A light can belong to different enabled collections in different layers.
+        for collection in collections:
+            if child_obj.name not in collection.objects:
+                collection.objects.link(child_obj)
+        # 1.0 linked nested lights to the lgt_ ancestor, bypassing child exclusions.
+        if legacy:
+            for old in child_obj.users_collection:
+                if old.is_editable and old.name.startswith("lgt_") and master_obj.name not in old.objects:
+                    old.objects.unlink(child_obj)
+
         if child_obj.parent != master_obj:
             child_obj.parent = master_obj
             child_obj.matrix_parent_inverse = Matrix.Identity(4)
-            
-        # Reset transform (since it's parented)
-        child_obj.location = (0,0,0)
-        child_obj.rotation_euler = (0,0,0)
-        child_obj.scale = (1,1,1)
-        
-        # Apply Large Scale Mode Offset
-        if bpy.context.scene.LAS_fixMissingLight:
-             # Offset based on lobe index to avoid z-fighting/overlap issues in large scenes
-             # lobes = ["diffuse", "specular", "transmission", "volume"]
-             # index 0, 1, 2, 3
-             idx = lobes.index(lobe)
-             z_offset = 0.002 * idx
-             # Apply in local space (since it's parented)
-             child_obj.location = (0, 0, z_offset)
-        
-        # Set Visibility
-        child_obj.visible_diffuse = (lobe == "diffuse")
-        child_obj.visible_glossy = (lobe == "specular")
-        child_obj.visible_transmission = (lobe == "transmission")
-        child_obj.visible_volume_scatter = (lobe == "volume")
-        
-        # Hide from Viewport (Eye icon off, Monitor icon on)
-        child_obj.hide_set(True)        # Eye icon OFF
-        
-        # Enable Render (Camera icon ON) - Fix for user request
-        child_obj.hide_render = False
-        
-        # Clear constraints (since we copied master, we don't want double constraints)
+        child_obj.location = (0, 0, 0.002 * index if large_scale else 0)
+        child_obj.rotation_euler = (0, 0, 0)
+        child_obj.scale = (1, 1, 1)
+        for key, attr in LOBES.items():
+            setattr(child_obj, attr, key == lobe)
+        child_obj.hide_render = original_hidden
         child_obj.constraints.clear()
-        
-        # Set Light Group
-        lg_name = f"{lobe}_{base_name}"
-        # Ensure light group exists in view layer
-        if lg_name not in bpy.context.view_layer.lightgroups:
-            lg = bpy.context.view_layer.lightgroups.add()
-            lg.name = lg_name
-            
-        # Track created lightgroup (Persistent)
-        view_layer = bpy.context.view_layer
-        # Check if already tracked
-        already_tracked = False
-        for item in view_layer.las_created_lightgroups:
-            if item.name == lg_name:
-                already_tracked = True
-                break
-        if not already_tracked:
-            item = view_layer.las_created_lightgroups.add()
-            item.name = lg_name
-            
-        child_obj.lightgroup = lg_name
-        
+        child_obj.lightgroup = f"{lobe}_{_base_name(master_obj)}"
+        children.append(child_obj)
+
         # Setup Drivers
         # Use the comprehensive LIGHT_PROPERTIES dict
         light_type = master_obj.data.type
         data_paths = LIGHT_PROPERTIES.get(light_type, [])
-        
+
         # Add legacy fallback for older Blender versions if needed, or just rely on hasattr check
         if not data_paths:
              # Fallback for unknown types or if dict is missing something
              data_paths = ["color", "energy"]
-             
+
         for path in data_paths:
             # Check if property exists (handling nested paths like cycles.is_portal)
             prop_exists = True
@@ -247,7 +233,7 @@ def create_split_lights(master_obj, collection):
             else:
                 if not hasattr(child_obj.data, path):
                     prop_exists = False
-            
+
             if not prop_exists:
                 continue
 
@@ -256,355 +242,195 @@ def create_split_lights(master_obj, collection):
             except Exception as e:
                 print(f"Failed to setup driver for {path}: {e}")
 
+    master_obj["_las_original_hide_render"] = original_hidden
+    master_obj.hide_render = True
+    return children
+
+
+def _base_name(master):
+    return master.name.split(".", 1)[0] or master.name
+
+
+def _configure_children(layer, children):
+    for child in children:
+        _ensure_group(layer, child.lightgroup)
+        child.hide_set(True, view_layer=layer)
+
+
+def create_split_lights(master_obj, collection):
+    """Single-light API for scripts that operate on the current View Layer."""
+    scene = bpy.context.scene
+    existing = _split_children(scene).get(master_obj, {})
+    children = _create_split_lights(master_obj, [collection], existing, scene.LAS_fixMissingLight)
+    _configure_children(bpy.context.view_layer, children)
+
+
 def auto_lightgroup():
-    """
-    Assigns lightgroups to lights in 'lgt_' collections.
-    Does NOT create split lights.
-    """
-    def process_collection_group(layer_collection):
-        if layer_collection.exclude:
-            return
-            
-        col_name = layer_collection.collection.name
-        if col_name.startswith("lgt_"):
-            for obj in list(layer_collection.collection.all_objects):
-                if obj.type == 'LIGHT':
-                    # Skip if it's a child light (has parent which is light)
-                    if obj.parent and obj.parent.type == 'LIGHT':
-                        continue
-                        
-                    # Assign LightGroup
-                    lg_name = obj.name
-                    if "." in lg_name:
-                         lg_name = lg_name.split(".")[0]
-                         
-                    if lg_name not in bpy.context.view_layer.lightgroups:
-                        lg = bpy.context.view_layer.lightgroups.add()
-                        lg.name = lg_name
-                        
-                    # Track created lightgroup (Persistent)
-                    view_layer = bpy.context.view_layer
-                    already_tracked = False
-                    for item in view_layer.las_created_lightgroups:
-                        if item.name == lg_name:
-                            already_tracked = True
-                            break
-                    if not already_tracked:
-                        item = view_layer.las_created_lightgroups.add()
-                        item.name = lg_name
-                    
-                    obj.lightgroup = lg_name
-                    
-        # Recurse
-        for child in layer_collection.children:
-            process_collection_group(child)
-            
-    process_collection_group(bpy.context.view_layer.layer_collection)
-    # Try to remove unused lightgroups without relying on a UI/context operator
-    try:
-        # If Blender's operator is available in context, prefer it (backward compatibility)
-        bpy.ops.scene.view_layer_remove_unused_lightgroups()
-    except Exception:
-        # Fallback: remove lightgroups that have no users in this view layer
-        view_layer = bpy.context.view_layer
-        unused = []
-        for lg in list(view_layer.lightgroups):
-            used = False
-            # Check objects
-            for obj in bpy.context.scene.objects:
-                if getattr(obj, "lightgroup", "") == lg.name:
-                    used = True
-                    break
-            # Check world
-            if getattr(bpy.context.scene, "world", None) and getattr(bpy.context.scene.world, "lightgroup", "") == lg.name:
-                used = True
+    make_light_aovs(bpy.context.scene, [bpy.context.view_layer], advanced=False)
 
-            if not used:
-                unused.append(lg)
-
-        for lg in unused:
-            try:
-                view_layer.lightgroups.remove(lg)
-            except Exception:
-                # ignore removal failures
-                pass
 
 def auto_lightaov():
-    """
-    Creates split lights for lights in 'lgt_' collections.
-    """
-    def process_collection_split(layer_collection):
-        if layer_collection.exclude:
-            return
-            
-        col_name = layer_collection.collection.name
-        if col_name.startswith("lgt_"):
-            for obj in list(layer_collection.collection.all_objects):
-                if obj is None:
-                    continue
-                if obj.type == 'LIGHT':
-                    if obj.parent and obj.parent.type == 'LIGHT':
-                        continue
-                    create_split_lights(obj, layer_collection.collection)
-                    
-        for child in layer_collection.children:
-            process_collection_split(child)
-            
-    process_collection_split(bpy.context.view_layer.layer_collection)
+    make_light_aovs(bpy.context.scene, [bpy.context.view_layer], advanced=True)
 
-def auto_assign_world():
-    stat = 0
-    world = bpy.context.scene.world
-    if world and not world.lightgroup:
-        world.lightgroup = "env"
-        stat = 1
-    view_layer = bpy.context.view_layer
-    if "env" not in view_layer.lightgroups:
-        lg = view_layer.lightgroups.add()
-        lg.name = "env"
-        
-    # Track created lightgroup (Persistent)
-    already_tracked = False
-    for item in view_layer.las_created_lightgroups:
-        if item.name == "env":
-            already_tracked = True
-            break
-    if not already_tracked:
-        item = view_layer.las_created_lightgroups.add()
-        item.name = "env"
-        
-    return stat
 
-def assign_missing_object():
-    # Keep existing logic for assigning emissive objects
-    stat = 0
-    objects_with_emissive_material = []
-    for obj in bpy.context.scene.objects:
-        if obj.material_slots and obj.lightgroup == "":
-            for slot in obj.material_slots:
-                if slot.material and slot.material.node_tree:
-                    for node in slot.material.node_tree.nodes:
-                        if node.type == "EMISSION":
-                            objects_with_emissive_material.append(obj.name)
-                            break
-                        elif node.type == "BSDF_PRINCIPLED" and _principled_has_emission(node):
-                            objects_with_emissive_material.append(obj.name)
-                            break
-                             
-    if "emissive_default" not in bpy.context.view_layer.lightgroups:
-        lg = bpy.context.view_layer.lightgroups.add()
-        lg.name = "emissive_default"
-        
-    # Track created lightgroup (Persistent)
-    view_layer = bpy.context.view_layer
-    already_tracked = False
-    for item in view_layer.las_created_lightgroups:
-        if item.name == "emissive_default":
-            already_tracked = True
-            break
-    if not already_tracked:
-        item = view_layer.las_created_lightgroups.add()
-        item.name = "emissive_default"
-        
-    for name in objects_with_emissive_material:
-        obj = bpy.context.scene.objects.get(name)
-        if obj:
-            obj.lightgroup = "emissive_default"
-            stat += 1
-    return stat
+def make_light_aovs(scene, layers, *, advanced):
+    # Snapshot all paths before linking objects, which invalidates layer collections.
+    plans = [(layer, _layer_lights(layer)) for layer in layers]
+    sources = {}
+    for _, lights in plans:
+        for master, collections in lights.items():
+            sources.setdefault(master, set()).update(collections)
 
-def clean_split_lights(master_obj):
-    """
-    Removes split lights associated with the master light and restores master light visibility.
-    """
-    lobes = ["diffuse", "specular", "transmission", "volume"]
-    
-    # Restore Master Light Visibility
-    master_obj.hide_render = False
-    
-    for lobe in lobes:
-        suffix = f"_{lobe}"
-        child_name = f"{master_obj.name}{suffix}"
-        
-        child_obj = bpy.data.objects.get(child_name)
-        if child_obj:
-            # Remove from scene
-            bpy.data.objects.remove(child_obj, do_unlink=True)
+    splits = {}
+    skipped = set()
+    if advanced:
+        existing = _split_children(scene)
+        for layer in layers:
+            _restore_test(layer)
+    for master, collections in sources.items():
+        if not master.is_editable or (advanced and not all(c.is_editable for c in collections)):
+            skipped.add(master)
+            continue
+        master.lightgroup = _base_name(master)
+        if advanced:
+            splits[master] = _create_split_lights(
+                master, collections, existing.get(master, {}), scene.LAS_fixMissingLight
+            )
 
-def auto_clean_lightaov():
-    """
-    Iterates through 'lgt_' collections and cleans up split lights.
-    Also removes lightgroups created by this addon.
-    """
-    # Get list of groups to remove (Persistent)
-    groups_to_remove = set()
-    view_layer = bpy.context.view_layer
-    if hasattr(view_layer, "las_created_lightgroups"):
-        for item in view_layer.las_created_lightgroups:
-            groups_to_remove.add(item.name)
-
-    def process_collection_clean(layer_collection):
-        if layer_collection.exclude:
-            return
-            
-        col_name = layer_collection.collection.name
-        if col_name.startswith("lgt_"):
-            for obj in list(layer_collection.collection.all_objects):
-                try:
-                    if obj is None:
-                        continue
-                    if obj.type == 'LIGHT':
-                        # Clear LightGroup if it's one we created
-                        if obj.lightgroup in groups_to_remove:
-                            obj.lightgroup = ""
-                            
-                        # Skip if it's a child light (has parent which is light)
-                        # Although we are deleting them, we should target the master
-                        if obj.parent and obj.parent.type == 'LIGHT':
-                            continue
-                        clean_split_lights(obj)
-                except ReferenceError:
-                    # Object might have been removed in a previous iteration (e.g. it was a split light of a processed master)
-                    continue
-                    
-        for child in layer_collection.children:
-            process_collection_clean(child)
-            
-    process_collection_clean(bpy.context.view_layer.layer_collection)
-    
-    # Targeted Light Group Removal (Persistent)
-    if hasattr(view_layer, "las_created_lightgroups"):
-        to_remove = []
-        for item in view_layer.las_created_lightgroups:
-            lg = view_layer.lightgroups.get(item.name)
-            if lg:
-                to_remove.append(lg)
-        
-        for lg in to_remove:
-            try:
-                view_layer.lightgroups.remove(lg)
-            except Exception as e:
-                print(f"Failed to remove lightgroup {lg.name}: {e}")
-                
-        # Clear the persistent list after removal
-        view_layer.las_created_lightgroups.clear()
-
-    # Try to remove unused lightgroups without relying strictly on context-sensitive operator
-    try:
-        bpy.ops.scene.view_layer_remove_unused_lightgroups()
-    except Exception:
-        view_layer = bpy.context.view_layer
-        unused = []
-        for lg in list(view_layer.lightgroups):
-            used = False
-            for obj in bpy.context.scene.objects:
-                if getattr(obj, "lightgroup", "") == lg.name:
-                    used = True
-                    break
-            if getattr(bpy.context.scene, "world", None) and getattr(bpy.context.scene.world, "lightgroup", "") == lg.name:
-                used = True
-
-            if not used:
-                unused.append(lg)
-
-        for lg in unused:
-            try:
-                view_layer.lightgroups.remove(lg)
-            except Exception:
-                pass
-
-# --- Test/restore helpers -------------------------------------------------
-def toggle_test_mode():
-    """
-    Toggle a 'test' viewport state for all lights in collections that start with 'lgt_'.
-
-    When entering test mode: master lights are hidden in viewport (eye off) and their
-    split children (named with _diffuse/_specular/_transmission/_volume suffixes) are
-    made visible. The previous state for affected objects is stored in
-    view_layer.las_test_backup so we can restore later.
-
-    When exiting test mode: restores previous hide/visibility states and clears the
-    backup.
-    """
-    view_layer = bpy.context.view_layer
-
-    # Ensure backup property exists. If it's not registered on the ViewLayer, try
-    # to create it dynamically (only possible if the PropertyGroup type has been
-    # registered on bpy.types as LAS_TestItem). This helps when the addon was
-    # reloaded and properties weren't present for some reason.
-    if not hasattr(view_layer, "las_test_backup"):
-        if hasattr(bpy.types, "LAS_TestItem"):
-            try:
-                bpy.types.ViewLayer.las_test_backup = bpy.props.CollectionProperty(type=bpy.types.LAS_TestItem)
-                bpy.types.ViewLayer.LAS_test_active = bpy.props.BoolProperty(default=False)
-            except Exception:
-                return False
-        else:
-            return False
-
-    active = getattr(view_layer, "LAS_test_active", False)
-
-    if active:
-        # restore
-        for item in list(view_layer.las_test_backup):
-            obj = bpy.data.objects.get(item.name)
-            if obj is None:
+    for layer, lights in plans:
+        for master in lights:
+            if master in skipped:
                 continue
-            try:
-                # hide_get/hide_set manage the "eye" override state in the viewport
-                if hasattr(obj, "hide_set"):
-                    obj.hide_set(item.hide_eye)
-            except Exception:
-                # ignore problematic restores
-                pass
+            _ensure_group(layer, master.lightgroup)
+            _configure_children(layer, splits.get(master, ()))
+    return len(sources) - len(skipped), len(skipped)
 
-        view_layer.las_test_backup.clear()
-        view_layer.LAS_test_active = False
+
+def _is_emissive(obj):
+    for slot in obj.material_slots:
+        material = slot.material
+        if material and material.node_tree:
+            for node in material.node_tree.nodes:
+                if node.type == "EMISSION" or (node.type == "BSDF_PRINCIPLED" and _principled_has_emission(node)):
+                    return True
+    return False
+
+
+def auto_assign_world(scene=None, layers=None):
+    world = (scene or bpy.context.scene).world
+    if layers is None:
+        layers = [bpy.context.view_layer]
+    changed_world = 0
+    if world and not world.lightgroup and world.is_editable:
+        world.lightgroup = "env"
+        changed_world = 1
+
+    if world and world.lightgroup:
+        for layer in layers:
+            _ensure_group(layer, world.lightgroup)
+    return changed_world
+
+
+def assign_missing_object(layers=None):
+    if layers is None:
+        layers = [bpy.context.view_layer]
+    changed_objects = 0
+    checked = set()
+    for layer in layers:
+        # Direct script calls can follow a collection link before the layer syncs.
+        layer.update()
+        has_emission = False
+        for obj in layer.objects:
+            if obj not in checked and not obj.lightgroup and obj.is_editable and obj.material_slots:
+                checked.add(obj)
+                if _is_emissive(obj):
+                    obj.lightgroup = "emissive_default"
+                    changed_objects += 1
+            if obj.lightgroup == "emissive_default":
+                has_emission = True
+        if has_emission:
+            _ensure_group(layer, "emissive_default")
+    return changed_objects
+
+
+def clean_split_lights(master_obj, split=None):
+    if split is None:
+        split = _split_children(bpy.context.scene).get(master_obj, {})
+    if split or "_las_original_hide_render" in master_obj:
+        master_obj.hide_render = master_obj.get("_las_original_hide_render", False)
+        if "_las_original_hide_render" in master_obj:
+            del master_obj["_las_original_hide_render"]
+        for child in split.values():
+            bpy.data.objects.remove(child, do_unlink=True)
+
+
+def auto_clean_lightaov(scene=None, layers=None):
+    scene = scene or bpy.context.scene
+    if layers is None:
+        layers = [bpy.context.view_layer]
+    masters = set()
+    for layer in layers:
+        _restore_test(layer)
+        masters.update(_layer_lights(layer))
+
+    # Removing an object affects every layer. Keep splits still used elsewhere.
+    remaining = [layer for layer in scene.view_layers if layer not in layers]
+    children = _split_children(scene)
+    if not remaining:
+        # Also restore previously processed lights excluded since the last run.
+        masters.update(obj for obj in scene.objects if "_las_original_hide_render" in obj and "_las_lobe" not in obj)
+    for master in masters:
+        if not master.is_editable:
+            continue
+        split = children.get(master, {})
+        other_layers = [v for v in remaining if master.name in v.objects]
+        if any(child.lightgroup in v.lightgroups for child in split.values() for v in other_layers):
+            continue
+        clean_split_lights(master, split)
+        if (any(master.lightgroup in v.las_created_lightgroups for v in layers)
+                and not any(master.lightgroup in v.lightgroups for v in other_layers)):
+            master.lightgroup = ""
+
+    for layer in layers:
+        for item in layer.las_created_lightgroups:
+            group = layer.lightgroups.get(item.name)
+            if group:
+                layer.lightgroups.remove(group)
+        layer.las_created_lightgroups.clear()
+
+
+def _restore_test(layer):
+    if not layer.LAS_test_active:
+        return
+    for item in layer.las_test_backup:
+        obj = layer.objects.get(item.name)
+        if obj:
+            obj.hide_set(item.hide_eye, view_layer=layer)
+    layer.las_test_backup.clear()
+    layer.LAS_test_active = False
+
+
+def toggle_test_mode(scene=None, layers=None):
+    scene = scene or bpy.context.scene
+    if layers is None:
+        layers = [bpy.context.view_layer]
+    # A mixed selection always restores first, never invert the layers separately.
+    if any(layer.LAS_test_active for layer in layers):
+        for layer in layers:
+            _restore_test(layer)
         return True
 
-    # Enter test mode: store state and apply changes
-    view_layer.las_test_backup.clear()
-    lobes = ["diffuse", "specular", "transmission", "volume"]
-
-    def process(layer_collection):
-        if layer_collection.exclude:
-            return
-
-        col_name = layer_collection.collection.name
-        if col_name.startswith("lgt_"):
-            for obj in list(layer_collection.collection.all_objects):
-                if obj is None or obj.type != 'LIGHT':
-                    continue
-
-                # skip child lights
-                if obj.parent and obj.parent.type == 'LIGHT':
-                    continue
-
-                # backup master
-                item = view_layer.las_test_backup.add()
+    children = _split_children(scene)
+    for layer in layers:
+        layer.las_test_backup.clear()
+        for master in _layer_lights(layer):
+            visible = [obj for obj in children.get(master, {}).values() if obj.name in layer.objects]
+            if not visible:
+                continue
+            for obj in [master, *visible]:
+                item = layer.las_test_backup.add()
                 item.name = obj.name
-                item.hide_eye = obj.hide_get() if hasattr(obj, "hide_get") else False
-
-                # hide the master in viewport
-                if hasattr(obj, "hide_set"):
-                    obj.hide_set(True)
-
-                # find children and make them visible
-                for lobe in lobes:
-                    child = bpy.data.objects.get(f"{obj.name}_{lobe}")
-                    if not child:
-                        continue
-                    child_item = view_layer.las_test_backup.add()
-                    child_item.name = child.name
-                    child_item.hide_eye = child.hide_get() if hasattr(child, "hide_get") else False
-
-                    if hasattr(child, "hide_set"):
-                        child.hide_set(False)
-
-        for child in layer_collection.children:
-            process(child)
-
-    process(bpy.context.view_layer.layer_collection)
-
-    view_layer.LAS_test_active = True
-    return True
+                item.hide_eye = obj.hide_get(view_layer=layer)
+                obj.hide_set(obj == master, view_layer=layer)
+        layer.LAS_test_active = bool(layer.las_test_backup)
+    return any(layer.LAS_test_active for layer in layers)

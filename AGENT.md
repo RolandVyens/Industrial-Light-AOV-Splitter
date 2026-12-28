@@ -51,7 +51,10 @@ Industrial-Light-AOV-Splitter/
 
 **Scene Properties:**
 - `Scene.LAS_fixMissingLight` - Large Scale Mode (fixes light loss in huge scenes)
-- `Scene.LAS_sceneMode` - Whole Scene Mode (Blender 4.4+ only)
+
+**Operator scope**
+
+All five operators accept `all_view_layers=True` to process the current scene. The default is the current View Layer. Use `make_light_aovs(scene, layers, advanced=True)` for batches so shared lights are split once.
 
 **ViewLayer Properties (registered at runtime):**
 - `ViewLayer.las_created_lightgroups` - CollectionProperty tracking created lightgroups
@@ -122,7 +125,7 @@ All operators use `object.*` prefix: `object.initlightsimple`, `object.initlight
 
 ### Property Registration
 ```python
-# Scene-level (in module body, auto-registered)
+# Scene-level (in register function)
 bpy.types.Scene.LAS_fixMissingLight = bpy.props.BoolProperty(...)
 
 # ViewLayer-level (in register function)
@@ -161,24 +164,7 @@ process(bpy.context.view_layer.layer_collection)
 1. **Principled BSDF emission lookup**:
    Prefer named socket lookup for emission inputs because socket indices can shift between Blender releases.
 
-2. **Duplicated helper pattern** - Lightgroup tracking logic is repeated 5+ times:
-   ```python
-   already_tracked = False
-   for item in view_layer.las_created_lightgroups:
-       if item.name == lg_name:
-           already_tracked = True
-           break
-   if not already_tracked:
-       item = view_layer.las_created_lightgroups.add()
-       item.name = lg_name
-   ```
-   Recommend extracting to `_track_lightgroup(view_layer, name)`.
-
-3. **Duplicated unused lightgroup removal** - Same fallback logic in `auto_lightgroup()` and `auto_clean_lightaov()`.
-
-4. **Missing type hints** - No Python type annotations.
-
-5. **Context dependency** - Functions use `bpy.context` directly. Consider accepting context/view_layer as parameters for render-farm compatibility.
+2. **Layer scope**. Object data is shared across layers. Keep group creation, viewport visibility and test backups per layer. Walk direct collection members so excluded subtrees stay excluded.
 
 ---
 
@@ -187,7 +173,7 @@ process(bpy.context.view_layer.layer_collection)
 | Blender Version | Status |
 |-----------------|--------|
 | 4.1 - 4.3 | ✅ Fully supported |
-| 4.4+ | ✅ Supported + Whole Scene Mode |
+| 4.4+ | ✅ Supported |
 | 5.0 | ✅ Supported |
 | 5.2 | ✅ Supported |
 
