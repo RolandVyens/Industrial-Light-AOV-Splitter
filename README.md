@@ -32,6 +32,11 @@ join our [discord](https://discord.gg/wGzAAQSMce)
 ---
 **Update Log:**
 
+2026.12.29 · 1.1.0
+
+- Run AOV creation, emission assignment, preview and cleanup on the current layer or all View Layers in one click.
+- Reuse shared lights across layers and respect nested collection exclusions.
+
 2026.05.18: version 1.0.2
 
 - support blender 5.2
